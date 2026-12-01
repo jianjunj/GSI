@@ -39,6 +39,7 @@ implicit none
   private
 ! set routines used externally to public
   public :: calc_clw, ret_amsua, gmi_37pol_diff
+  public :: ret_hyms
   public :: retrieval_amsr2
 
 contains
@@ -2049,4 +2050,64 @@ subroutine gmi_37pol_diff(tb37v,tb37h,tsim37v,tsim37h,clw,ierrret)
 
 end subroutine gmi_37pol_diff
 
+subroutine ret_hyms(tb_obs,nchanl,ich1833,ich1900,clwp_hyms,ierrret,scat)  
+!$$$  subprogram documentation block
+!                .      .    .                                       .
+! subprogram:  ret_hyms 
+!
+!  prgmmr: Jianjun Jin        org: NWS/OMD
+!
+! abstract: calculates cloud liquid water path
+!       References:
+!
+! program history log:
+!      2026-11-23  J.Jin : Calculate cloud index using obserations at 89 GHz.
+!
+!  input argument list:
+!     tb_obs    - observed brightness temperatures
+!     ich       - channel number array
+!     nchanl    - number of channels    
+!
+!   output argument list:
+!     clwp_hyms        - hyms retrieved cloud liquid water path
+!     ierrret          - return flag     
+!     scat             - hyms scattering index: difference between Tb at 183.3 GHz 
+!                        at Tb at 190.0 GHz.
+!
+! attributes:
+!   language: f90
+!   machine:  ibm RS/6000 SP
+!
+!$$$
+!
+  use kinds, only: r_kind, i_kind
+  use constants, only: one, t0c, zero
+  implicit none
+
+
+  integer(i_kind)                   ,intent(in   ) :: nchanl, ich1833,ich1900
+  real(r_kind),dimension(nchanl)    ,intent(in   ) :: tb_obs
+  real(r_kind)                      ,intent(  out) :: clwp_hyms
+  integer(i_kind)                   ,intent(  out) :: ierrret 
+  real(r_kind),optional             ,intent(  out) :: scat
+
+  real(r_kind),parameter:: tbmin=50.0_r_kind
+  real(r_kind),parameter:: tbmax=550.0_r_kind
+
+  real(r_kind) :: tb1833  !Tb at 183.3 GHz
+  real(r_kind) :: tb1900  !Tb at 190.0 GHz
+  !ich1833=1785
+  !ich1900=2473
+
+  ! JJ. 11/23/2026, set clwp_hyms = zero for now.
+  clwp_hyms = zero
+  scat = zero
+  ierrret = 1
+  if ( tb_obs(ich1833) > tbmin .and. tb_obs(ich1833) < tbmax .and. &
+       tb_obs(ich1900) > tbmin .and. tb_obs(ich1900) < tbmax ) then
+     scat = tb_obs(ich1833) - tb_obs(ich1900)
+     ierrret = 0
+  endif
+
+end subroutine ret_hyms
 end module clw_mod

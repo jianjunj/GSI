@@ -287,9 +287,11 @@ contains
       ifrac_sea,ifrac_lnd,ifrac_ice,ifrac_sno,itsavg, &
       izz,idomsfc,isfcr,iff10,ilone,ilate, &
       isst_hires,isst_navy,idata_type,iclr_sky,itref,idtw,idtc,itz_tr
+  use crtm_interface, only: igeq
   use qcmod, only: qc_ssmi,qc_geocsr,qc_ssu,qc_avhrr,qc_goesimg,qc_msu,qc_irsnd,qc_amsua,qc_mhs,qc_atms
   use crtm_interface, only: ilzen_ang2,iscan_ang2,iszen_ang2,isazi_ang2
   use clw_mod, only: calc_clw, ret_amsua, gmi_37pol_diff
+  use clw_mod, only: ret_hyms
   use qcmod, only: igood_qc,ifail_gross_qc,ifail_interchan_qc,ifail_crtm_qc,ifail_satinfo_qc,qc_noirjaco3,ifail_cloud_qc
   use qcmod, only: ifail_crtm_nan  
   use qcmod, only: ifail_cao_qc,cao_check  
@@ -300,6 +302,7 @@ contains
                       iomg_det, itopo_det, isst_det,iwndspeed_det, optconv
   use qcmod, only: setup_tzr_qc,ifail_scanedge_qc,ifail_outside_range
   use qcmod, only: iasi_cads, iasing_cads, cris_cads
+  use qcmod, only: ifail_channelquality,qc_hyms
   use state_vectors, only: svars3d, levels, svars2d, ns3d
   use oneobmod, only: lsingleradob,obchan,oblat,oblon,oneob_type
   use correlated_obsmod, only: corr_adjust_jacobian, idnames
@@ -460,7 +463,12 @@ contains
 ! And for all instruments
 ! jpch_rad      : sum(nchanl)
 ! nchanl_total  : subset of jpch_rad, sum(icc)
+
   character(20)   :: isis_hyms
+  ! 183.3GHz and 190.0 GHz channels in satinfo
+  integer(i_kind), parameter :: ich1833=1785
+  integer(i_kind), parameter :: ich1900=2473
+  integer(i_kind) :: geq_flag
 
   radhead => obsLL(:)
 
@@ -493,6 +501,7 @@ contains
         pred(j,i)=zero
      end do
   end do
+  geq_flag = 0
 
 ! Initialize logical flags for satellite platform
 
@@ -831,6 +840,7 @@ contains
         zsges=data_s(izz,n)
         nadir = nint(data_s(iscan_pos,n))
         pangs  = data_s(iszen_ang,n)
+        if (hyms) geq_flag = nint(data_s(igeq,n))
 !       Extract warm load temperatures
 !       wltm1 = data_s(isty,n)
 !       wltm2 = data_s(istp,n)
@@ -1084,6 +1094,9 @@ contains
            if(radmod%lcloud_fwd .and. (amsua .or. atms .or. mws)) then
               call ret_amsua(tb_obs,nchanl,tsavg5,zasat,clw_obs,ierrret,scat=scat)
               scatp=scat 
+           else if (hyms) then
+              call ret_hyms(tb_obs,nchanl,ich1833,ich1900,clw_obs,ierrret,scat=scat)
+              scatp=scat 
            else
               call calc_clw(nadir,tb_obs,tsim,ich,nchanl,no85GHz,amsua,ssmi,ssmis,amsre,atms, &
                    mws,amsr2,gmi,saphir,tsavg5,sfc_speed,zasat,clw_obs,tpwc_obs,gwp,kraintype,ierrret)
@@ -1303,6 +1316,8 @@ contains
 
            if(amsua.or.atms .or. mws) then
               call ret_amsua(tsim_bc,nchanl,tsavg5,zasat,clw_guess_retrieval,ierrret)
+           else if (hyms) then
+              call ret_hyms(tsim_bc,nchanl,ich1833,ich1900,clw_guess_retrieval,ierrret,scat=scat)
            else if(gmi) then
               call gmi_37pol_diff(tsim(6),tsim(7),tsim_clr(6),tsim_clr(7),clw_guess_retrieval,ierrret)
               call gmi_37pol_diff(tb_obs(6),tb_obs(7),tsim_clr(6),tsim_clr(7),clw_obs,ierrret)
@@ -1457,6 +1472,20 @@ contains
               end if
            end do
 
+!  ---------- HyMS_IOD -------------------
+        else if (hyms) then
+           ! Reject data with bad channel flags in which case tb is saved as zero in read_hyms.f90.
+           do i=1,nchanl
+              if(id_qc(i) == igood_qc .and. tb_obs(i) .eq. zero) then
+                 id_qc(i)=ifail_channelquality
+                 varinv(i) = zero
+                 errf(i) = zero
+              endif
+           end do         
+           call qc_hyms(nchanl,is,ndat,nsig,npred,sea,land,ice,snow,mixed,luse(n),   &
+              zsges,cenlat,tb_obsbc1,cosza,clw_obs,tbc,ptau5,emissivity_k,ts, &                   
+              pred,predchan,id_qc,aivals,errf,errf0,clw_obs,varinv,cldeff_obs,cldeff_fg,factch6, & 
+              cld_rbc_idx,sfc_speed,error0,clw_guess_retrieval,scatp,radmod,geq_flag) 
 
 !  ---------- AMSU-B -------------------
 !       QC AMSU-B and MHS data

@@ -125,6 +125,7 @@ public itref                ! = 34/36 index of Tr
 public idtw                 ! = 35/37 index of d(Tw)
 public idtc                 ! = 36/38 index of d(Tc)
 public itz_tr               ! = 37/39 index of d(Tz)/d(Tr)
+public igeq                 ! = 32 index of hyms geolocation quality flag
 
 ! For TMI and GMI
 public iedge_log            ! = 32  ! index, if obs is to be obleted beause of locating near scan edges.
@@ -206,6 +207,7 @@ public isazi_ang2           ! = 37 index of solar azimuth angle (degrees)
 
   integer(i_kind),save :: iedge_log
   integer(i_kind),save :: ilzen_ang2,ilazi_ang2,iscan_ang2,iszen_ang2,isazi_ang2
+  integer(i_kind),save :: igeq
 
   type(crtm_atmosphere_type),save,dimension(1)   :: atmosphere
   type(crtm_surface_type),save,dimension(1)      :: surface
@@ -508,6 +510,7 @@ subroutine init_crtm(init_pass,mype_diaghdr,mype,nchanl,nreal,isis,obstype,radmo
  iff10     = 29 ! index of ten meter wind factor
  ilone     = 30 ! index of earth relative longitude (degrees)
  ilate     = 31 ! index of earth relative latitude (degrees)
+ igeq      = 32 ! index of hyms geolocation quality flag
  icount=ilate
  if(dval_use) icount=icount+2
  if ( obstype == 'avhrr_navy' .or. obstype == 'avhrr' ) then

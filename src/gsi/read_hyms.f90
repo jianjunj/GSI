@@ -101,7 +101,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
 
 ! Declare local parameters
 
-  integer(i_kind),parameter:: n1bhdr=11
+  integer(i_kind),parameter:: n1bhdr=12
   integer(i_kind),parameter:: n2bhdr=4
   integer(i_kind),parameter:: maxobs = 1000000
 ! Upper bound on the number of replicated channels (1759 in the data)
@@ -152,13 +152,14 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
   real(r_kind),dimension(0:4):: rlndsea
   real(r_kind),allocatable,dimension(:,:):: data_all
   real(r_kind), POINTER :: bt_in(:), crit1,rsat, t4dv, solzen, solazi
-  real(r_kind), POINTER :: dlon_earth,dlat_earth,satazi, lza
+  real(r_kind), POINTER :: dlon_earth,dlat_earth,satazi, lza, geq
 
   integer(i_kind), ALLOCATABLE, TARGET :: it_mesh_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: rsat_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: t4dv_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: dlon_earth_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: dlat_earth_save(:)
+  real(r_kind), ALLOCATABLE, TARGET :: geq_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: crit1_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: lza_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: satazi_save(:)
@@ -181,7 +182,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
 !**************************************************************************
 ! Initialize variables
 
-  maxinfo=31
+  maxinfo=32
   lnbufr = 15
   disterrmax=zero
   ntest=0
@@ -302,6 +303,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
   ALLOCATE(solzen_save(maxobs)) 
   ALLOCATE(solazi_save(maxobs)) 
   ALLOCATE(bt_save(nchanl,maxobs))
+  ALLOCATE(geq_save(maxobs))
 
   iob=1
 ! Big loop over standard data feed and possible rars/db data
@@ -325,7 +327,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
 !    Mnemonics follow BUFR table NC021000 (HYMS brightness temperature data):
 !    1 SAID, 2 FOVN, 3-8 YEAR..SECO, 9 CLATH, 10 CLONH, 11 HMSL (altitude, m)
 !    SIID is MISSING in the data, so it is not used to select the instrument.
-     hdr1b ='SAID FOVN YEAR MNTH DAYS HOUR MINU SECO CLATH CLONH HMSL'
+     hdr1b ='SAID FOVN YEAR MNTH DAYS HOUR MINU SECO CLATH CLONH HMSL HMSGEQ'
      hdr2b ='SAZA SOZA BEARAZ SOLAZI'
    
 !    Loop to read bufr file
@@ -344,6 +346,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
            satazi     => satazi_save(iob)
            solzen     => solzen_save(iob)
            solazi     => solazi_save(iob)
+           geq        => geq_save(iob)
 
 !          inflate selection value for ears_db data
            crit0 = 0.01_r_kind
@@ -378,6 +381,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
            idate5(3) = bfr1bhdr(5) !day
            idate5(4) = bfr1bhdr(6) !hour
            idate5(5) = bfr1bhdr(7) !minute
+           geq       = nint(bfr1bhdr(12)) ! HMS geolocation quality flag
            call w3fs21(idate5,nmind)
            t4dv= (real((nmind-iwinbgn),r_kind) + bfr1bhdr(8)*r60inv)*r60inv    ! add in seconds
            tdiff=t4dv+(iwinbgn-gstime)*r60inv
@@ -418,12 +422,13 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
               cycle read_loop
            end if
 
+!          jjin. Skip this check for now. 11/2026.
 !          Check for errors in satellite zenith angles 
-           if(abs(abs(lzaest)-abs(lza))*rad2deg > one) then
-              write(6,*)' READ_HYMS WARNING uncertainty in lza ', &
-              lza*rad2deg,lzaest*rad2deg,sis,ifov,start,step
-              cycle read_loop
-           end if
+!          if(abs(abs(lzaest)-abs(lza))*rad2deg > one) then
+!             write(6,*)' READ_HYMS WARNING uncertainty in lza ', &
+!             lza*rad2deg,lzaest*rad2deg,sis,ifov,start,step
+!             cycle read_loop
+!          end if
 
            solzen_save(iob)=bfr2bhdr(2) 
            solazi_save(iob)=bfr2bhdr(4) 
@@ -441,6 +446,8 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
               if (jchan < 1) cycle
               if (data1b8(2,ibufr) > bmiss_chk) cycle
               bt_save(jchan,iob) = data1b8(2,ibufr)
+              ! set bt(jchan,iob)=zero if channel quality flag is not 0
+              if (int(data1b8(3,ibufr)) /= 0)   bt_save(jchan,iob) = zero
            end do
 
            iob=iob+1
@@ -479,6 +486,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
      solzen     => solzen_save(iob)
      solazi     => solazi_save(iob)
      bt_in      => bt_save(1:nchanl,iob)
+     geq        => geq_save(iob)
      
      dlat_earth_deg = dlat_earth
      dlon_earth_deg = dlon_earth
@@ -552,6 +560,8 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
 !    Compute "score" for observation.  All scores>=0.0.  Lowest score is "best".
 !    No channel-based quality predictor is used for HYMS.
      crit1 = crit1 + rlndsea(isflg) + 10._r_kind*real(iskip,r_kind) + 0.01_r_kind * abs(zz)
+     !J.Jin.  11/23/2026. Keep the data with non-zero geq for now.
+     crit1 = crit1 + geq*100
      call checkob(dist1,crit1,itx,iuse)
      if(.not. iuse)cycle ObsLoop
 
@@ -606,6 +616,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
      data_all(29,itx)= ff10                      ! ten meter wind factor
      data_all(30,itx) = dlon_earth_deg           ! earth relative longitude (deg)
      data_all(31,itx) = dlat_earth_deg           ! earth relative latitude (deg)
+     data_all(32,itx) = geq                      ! HMS geolocation quality flag
      
      if(dval_use) then
         data_all(32,itx)= val_tovs
@@ -639,6 +650,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
   DEALLOCATE(solzen_save) 
   DEALLOCATE(solazi_save) 
   DEALLOCATE(bt_save)
+  DEALLOCATE(geq_save)
 
   call combine_radobs(mype_sub,mype_root,npe_sub,mpi_comm_sub,&
        nele,itxmax,nread,ndata,data_all,score_crit,nrec)

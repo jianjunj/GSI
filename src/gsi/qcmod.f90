@@ -189,6 +189,7 @@ module qcmod
   public :: qc_gmi
   public :: qc_amsr2
   public :: qc_saphir
+  public :: qc_hyms
 
 ! set passed variables to public
   public :: npres_print,nlnqc_iter,varqc_iter,pbot,ptop,c_varqc,njqc,vqc,nvqc,hub_norm
@@ -209,6 +210,7 @@ module qcmod
   public :: nrand 
   public :: airs_cads, cris_cads, iasi_cads, iasing_cads
   public :: sfcwndob_biasc
+  public :: ifail_channelquality
 
   logical nlnqc_iter,njqc,vqc,nvqc,hub_norm
   logical noiqc
@@ -270,6 +272,10 @@ module qcmod
   integer(i_kind),parameter:: ifail_cao_qc=12
 !  Reject due to NaN in the CRTM calculation
   integer(i_kind),parameter:: ifail_crtm_nan=13
+!  Reject due to bad geolocation in hyms data 
+  integer(i_kind),parameter:: ifail_geolocation=14
+!  Reject due to bad channel quality flags in hyms data 
+  integer(i_kind),parameter:: ifail_channelquality=15
 !  Failures specific to qc routine start at 50 and the numbers overlap
 !  QC_SSMI failures 
 !  Reject due to krain type not equal to 0 in subroutine qc_ssmi
@@ -3802,6 +3808,7 @@ subroutine qc_amsua(nchanl,is,ndat,nsig,npred,sea,land,ice,snow,mixed,luse,   &
   return
 
 end subroutine qc_amsua
+
 subroutine qc_mhs(nchanl,ndat,nsig,is,sea,land,ice,snow,mhs,luse,   &
      zsges,tbc,tb_obs,ptau5,emissivity_k,ts,      &
      id_qc,aivals,errf,varinv,dsi,fact1)
@@ -4053,6 +4060,126 @@ subroutine qc_atms(nchanl,is,ndat,nsig,npred,sea,land,ice,snow,mixed,luse,   &
   return
 
 end subroutine qc_atms
+
+subroutine qc_hyms(nchanl,is,ndat,nsig,npred,sea,land,ice,snow,mixed,luse,   &
+     zsges,cenlat,tb_obsbc1,cosza,clw,tbc,ptau5,emissivity_k,ts, &                    
+     pred,predchan,id_qc,aivals,errf,errf0,clwp_hyms,varinv,cldeff_obs,cldeff_fg,factch6, &
+     cld_rbc_idx,sfc_speed,error0,clw_guess_retrieval,scatp,radmod,geq_flag)
+
+!$$$ subprogram documentation block
+!               .      .    .
+! subprogram:  qc_hyms    QC for hyms data
+!
+!   prgmmr:  J.Jin         org: NWS/OMD            date: 2026-11-23
+!
+! abstract: set quality control criteria for AMSU-A data               
+!
+! program history log:
+!     2026-11-23  J.Jin   - Revised from qc_hyms.
+!
+! input argument list:
+!     nchanl       - number of channels per obs
+!     is           - integer counter for number of observation types to process
+!     npred        - number of predictors
+!     sea          - logical, sea flag
+!     land         - logical, land flag
+!     ice          - logical, ice flag
+!     snow         - logical, snow flag
+!     mixed        - logical, mixed flag
+!     luse         - logical use flag
+!     zsges        - elevation of guess
+!     tb_obsbc1    - bias corrected ob for channel 1
+!     tzbgr        - Tz water temperature for FOV
+!     cosza        - cosine of the satellite zenith angle
+!     clw          - cloud liquid water estimate
+!     tbc          - simulated - observed BT with bias correction
+!     ptau5        - transmittances as a function of level and channel
+!     emissivity_k - surface emissivity sensitivity
+!     ts           - skin temperature sensitivity
+!     pred         - bias correction predictors
+!     predchan     - bias correction coefficients
+!     id_qc        - qc index - see qcmod definition
+!     aivals       - array holding sums for various statistics as a function of obs type
+!     errf         - criteria of gross error
+!     varinv       - observation weight (modified obs var error inverse)
+!
+! output argument list:
+!     id_qc        - qc index - see qcmod definition
+!     aivals       - array holding sums for various statistics as a function of obs type
+!     errf         - criteria of gross error
+!     varinv       - observation weight (modified obs var error inverse)
+!     cldeff_obs   - observed cloud effect 
+!     factch6      - precipitation screening using channel 6 
+!
+! attributes:
+!     language: f90
+!     machine:  ibm RS/6000 SP
+!
+!$$$ end documentation block
+
+  use kinds, only: r_kind, i_kind
+  use mpeu_util, only: getindex
+  use gsi_metguess_mod, only: gsi_metguess_get
+  use radinfo, only: emiss_bc
+  implicit none
+
+! Declare passed variables
+
+  logical,                             intent(in   ) :: sea,land,ice,snow,mixed,luse
+  integer(i_kind),                     intent(in   ) :: ndat,nsig,npred,nchanl,is
+  integer(i_kind),                     intent(in   ) :: geq_flag
+  integer(i_kind),dimension(nchanl),   intent(inout) :: id_qc
+  real(r_kind),                        intent(in   ) :: zsges,cenlat,tb_obsbc1
+  real(r_kind),dimension(nchanl),      intent(in   ) :: cldeff_obs,cldeff_fg
+  real(r_kind),                        intent(in   ) :: cosza,clw,clwp_hyms,clw_guess_retrieval
+  real(r_kind),                        intent(in   ) :: sfc_speed,scatp
+  real(r_kind),                        intent(inout) :: factch6  
+  real(r_kind),dimension(40,ndat),     intent(inout) :: aivals
+  real(r_kind),dimension(nchanl),      intent(in   ) :: tbc,emissivity_k,ts
+  real(r_kind),dimension(nsig,nchanl), intent(in   ) :: ptau5
+  real(r_kind),dimension(npred,nchanl),intent(in   ) :: pred,predchan
+  real(r_kind),dimension(nchanl),      intent(inout) :: errf,errf0,varinv
+  real(r_kind),dimension(nchanl),      intent(in   ) :: error0
+  real(r_kind),dimension(nchanl),      intent(in   ) :: cld_rbc_idx
+  type(rad_obs_type),                  intent(in   ) :: radmod
+
+! Declare local parameters
+
+
+  real(r_kind),parameter:: w1f6=1.0_r_kind/10.0_r_kind
+  real(r_kind),parameter:: w2f6=1.0_r_kind/0.8_r_kind
+  real(r_kind),parameter:: w1f4=1.0_r_kind/0.3_r_kind
+  real(r_kind),parameter:: w2f4=1.0_r_kind/1.8_r_kind
+
+  real(r_kind)    :: demisf,dtempf,efact,dtbf,term,cenlatx,fact
+  real(r_kind)    :: efactmc,vfactmc,dtde1,dtde2,dtde3,dtde15,dsval,clwx
+  real(r_kind)    :: de1,de2,de3,de15         
+  real(r_kind)    :: thrd1,thrd2,thrd3,thrd15
+  real(r_kind)    :: factch4
+  real(r_kind)    :: ework,clwtmp
+  real(r_kind)    :: icol
+  integer(i_kind) :: i
+  logical qc4emiss
+  logical eff_area
+
+
+
+  
+! Reduce qc bounds in tropics
+  efact   = one
+
+  efactmc = one
+  vfactmc = one
+! Reject data with bad geolocations.
+  if (geq_flag /= 0_i_kind) then
+     do i=1,nchanl
+        if(id_qc(i) == igood_qc)id_qc(i)=ifail_geolocation
+        varinv(i) = zero
+        errf(i) = zero
+     end do
+  endif
+end subroutine qc_hyms
+
 subroutine qc_ssu(nchanl,is,ndat,nsig,sea,land,ice,snow,luse,   &
      zsges,cenlat,tb_obs,ptau5,emissivity_k,ts,      &
      id_qc,aivals,errf,varinv)
