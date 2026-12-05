@@ -104,7 +104,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
   integer(i_kind),parameter:: n1bhdr=12
   integer(i_kind),parameter:: n2bhdr=4
   integer(i_kind),parameter:: maxobs = 1000000
-! Upper bound on the number of replicated channels (1759 in the data)
+! Upper bound on the number of replicated channels
   integer(i_kind),parameter:: max_bufr_chan = 2637
   integer(i_kind),parameter:: kidsat = 269       ! SAID: Spire Lemur 3U cubesat
   real(r_kind),parameter:: r360=360.0_r_kind
@@ -123,7 +123,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
   character(80) hdr1b,hdr2b
 
   integer(i_kind) ireadsb,ireadmg
-  integer(i_kind) i,j,k,ntest,iob,llll
+  integer(i_kind) i,j,k,ntest,iob,llll,iiob,kob,nnob
   integer(i_kind) nscan
   integer(i_kind) iret,idate,nchanl,n,idomsfc(1)
   integer(i_kind) maxinfo
@@ -153,6 +153,7 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
   real(r_kind),allocatable,dimension(:,:):: data_all
   real(r_kind), POINTER :: bt_in(:), crit1,rsat, t4dv, solzen, solazi
   real(r_kind), POINTER :: dlon_earth,dlat_earth,satazi, lza, geq
+  real(r_kind) :: t4dv0
 
   integer(i_kind), ALLOCATABLE, TARGET :: it_mesh_save(:)
   real(r_kind), ALLOCATABLE, TARGET :: rsat_save(:)
@@ -304,8 +305,10 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
   ALLOCATE(solazi_save(maxobs)) 
   ALLOCATE(bt_save(nchanl,maxobs))
   ALLOCATE(geq_save(maxobs))
+  bt_save(1:nchanl,:) = tbmin - one
 
   iob=1
+  nnob=1
 ! Big loop over standard data feed and possible rars/db data
 ! llll=1 normal feed, llll=2 RARS/EARS data, llll=3 DB/UW data
   ears_db_loop: do llll= 1, 3
@@ -331,9 +334,74 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
      hdr2b ='SAZA SOZA BEARAZ SOLAZI'
    
 !    Loop to read bufr file
-     read_subset: do while(ireadmg(lnbufr,subset,idate)>=0 .AND. iob < maxobs)
+     read_subset: do while(ireadmg(lnbufr,subset,idate)>=0 .AND. nnob < maxobs)
 
-        read_loop: do while (ireadsb(lnbufr)==0 .and. iob < maxobs)
+        read_loop: do while (ireadsb(lnbufr)==0 .and. nnob < maxobs)
+
+!          inflate selection value for ears_db data
+           crit0 = 0.01_r_kind
+           if ( llll > 1 ) crit0 = crit0 + r100 * real(llll,r_kind)
+
+           call ufbint(lnbufr,bfr1bhdr,n1bhdr,1,iret,hdr1b)
+
+!          Extract satellite id.  If not the one we want, read next message
+           if (bfr1bhdr(1) > bmiss_chk) cycle read_subset
+           ksatid=nint(bfr1bhdr(1))
+           if(ksatid /= kidsat) cycle read_subset
+
+!          Skip subsets with missing FOV number, time or location
+           if (bfr1bhdr(2) > bmiss_chk) cycle read_loop
+           if (any(bfr1bhdr(3:8) > bmiss_chk)) cycle read_loop
+
+!          Extract observation location and other required information
+           if(abs(bfr1bhdr(9)) <= 90._r_kind .and. abs(bfr1bhdr(10)) <= r360)then
+              dlat_earth_deg = bfr1bhdr(9)
+              dlon_earth_deg = bfr1bhdr(10)
+           else
+              cycle read_loop
+           end if
+           if(dlon_earth_deg<zero)  dlon_earth_deg = dlon_earth_deg+r360
+           if(dlon_earth_deg>=r360) dlon_earth_deg = dlon_earth_deg-r360
+
+!          Extract date information.  If time outside window, skip this obs
+           idate5(1) = bfr1bhdr(3) !year
+           idate5(2) = bfr1bhdr(4) !month
+           idate5(3) = bfr1bhdr(5) !day
+           idate5(4) = bfr1bhdr(6) !hour
+           idate5(5) = bfr1bhdr(7) !minute
+           call w3fs21(idate5,nmind)
+           t4dv0= (real((nmind-iwinbgn),r_kind) + bfr1bhdr(8)*r60inv)*r60inv    ! add in seconds
+           tdiff=t4dv0+(iwinbgn-gstime)*r60inv
+           if (l4dvar.or.l4densvar) then
+              if (t4dv0<minus_one_minute .OR. t4dv0>winlen+one_minute) &
+                  cycle read_loop
+           else
+              if(abs(tdiff) > twind+one_minute) cycle read_loop
+           endif
+
+           call ufbint(lnbufr,bfr2bhdr,n2bhdr,1,iret,hdr2b)
+           if (any(bfr2bhdr > bmiss_chk)) cycle read_loop
+
+!          Read the HYMSCH replication (CHNM, TMBR, HMSCHQ); iret is the
+!          number of replications actually present (1759 in the data).
+!          Pre-set to zero so entries not filled by ufbrep are ignored.
+           data1b8 = 0.0_r_double
+           call ufbrep(lnbufr,data1b8,3,max_bufr_chan,iret,'CHNM TMBR HMSCHQ')
+
+           ! Check whether there are data read in at this location since 
+           ! different channels are saved across the subsets in the bufr file.
+           iob = nnob
+           kob = 1
+           if(nnob > 1) then
+              do iiob = 1, nnob-1 
+                 if (dlon_earth_save(iiob) == dlon_earth_deg .and. &
+                     dlat_earth_save(iiob) == dlat_earth_deg) then
+                     iob = iiob 
+                     kob = 0
+                     exit
+                 endif
+              end do
+           endif
 
            rsat       => rsat_save(iob)
            t4dv       => t4dv_save(iob)
@@ -348,61 +416,19 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
            solazi     => solazi_save(iob)
            geq        => geq_save(iob)
 
-!          inflate selection value for ears_db data
-           crit0 = 0.01_r_kind
-           if ( llll > 1 ) crit0 = crit0 + r100 * real(llll,r_kind)
-
-           call ufbint(lnbufr,bfr1bhdr,n1bhdr,1,iret,hdr1b)
-
-!          Extract satellite id.  If not the one we want, read next message
-           if (bfr1bhdr(1) > bmiss_chk) cycle read_subset
-           rsat=bfr1bhdr(1) 
-           ksatid=nint(bfr1bhdr(1))
-           if(ksatid /= kidsat) cycle read_subset
-
-!          Skip subsets with missing FOV number, time or location
-           if (bfr1bhdr(2) > bmiss_chk) cycle read_loop
-           if (any(bfr1bhdr(3:8) > bmiss_chk)) cycle read_loop
-
-!          Extract observation location and other required information
-           if(abs(bfr1bhdr(9)) <= 90._r_kind .and. abs(bfr1bhdr(10)) <= r360)then
-              dlat_earth = bfr1bhdr(9)
-              dlon_earth = bfr1bhdr(10)
-           else
-              cycle read_loop
-           end if
-           if(dlon_earth<zero)  dlon_earth = dlon_earth+r360
-           if(dlon_earth>=r360) dlon_earth = dlon_earth-r360
-
-
-!          Extract date information.  If time outside window, skip this obs
-           idate5(1) = bfr1bhdr(3) !year
-           idate5(2) = bfr1bhdr(4) !month
-           idate5(3) = bfr1bhdr(5) !day
-           idate5(4) = bfr1bhdr(6) !hour
-           idate5(5) = bfr1bhdr(7) !minute
-           geq       = nint(bfr1bhdr(12)) ! HMS geolocation quality flag
-           call w3fs21(idate5,nmind)
-           t4dv= (real((nmind-iwinbgn),r_kind) + bfr1bhdr(8)*r60inv)*r60inv    ! add in seconds
-           tdiff=t4dv+(iwinbgn-gstime)*r60inv
-           if (l4dvar.or.l4densvar) then
-              if (t4dv<minus_one_minute .OR. t4dv>winlen+one_minute) &
-                  cycle read_loop
-           else
-              if(abs(tdiff) > twind+one_minute) cycle read_loop
+           rsat = bfr1bhdr(1) 
+           satazi = bfr2bhdr(3)
+           geq    = nint(bfr1bhdr(12)) ! HMS geolocation quality flag
+           t4dv = t4dv0
+           if (abs(satazi) > r360) then
+              satazi=zero
            endif
+           dlon_earth = dlon_earth_deg
+           dlat_earth = dlat_earth_deg
 
            timeinflat=two
            call tdiff2crit(tdiff,ptime,ithin_time,timeinflat,crit0,crit1,it_mesh)
  
-           call ufbint(lnbufr,bfr2bhdr,n2bhdr,1,iret,hdr2b)
-           if (any(bfr2bhdr > bmiss_chk)) cycle read_loop
-
-           satazi=bfr2bhdr(3)
-           if (abs(satazi) > r360) then
-              satazi=zero
-           endif
-
 !          FOVN is zero-based in the BUFR data
            ifov = nint(bfr1bhdr(2)) + 1
            lza = bfr2bhdr(1)*deg2rad      ! local zenith angle
@@ -433,12 +459,6 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
            solzen_save(iob)=bfr2bhdr(2) 
            solazi_save(iob)=bfr2bhdr(4) 
 
-!          Read the HYMSCH replication (CHNM, TMBR, HMSCHQ); iret is the
-!          number of replications actually present (1759 in the data).
-!          Pre-set to zero so entries not filled by ufbrep are ignored.
-           data1b8 = 0.0_r_double
-           call ufbrep(lnbufr,data1b8,3,max_bufr_chan,iret,'CHNM TMBR HMSCHQ')
-           bt_save(1:nchanl,iob) = tbmin - one
            do ibufr = 1, iret
               if (data1b8(1,ibufr) < 1.0_r_double .or. &
                   data1b8(1,ibufr) > real(max_bufr_chan,r_double)) cycle
@@ -446,11 +466,12 @@ subroutine read_hyms(mype,val_tovs,ithin,isfcalc,&
               if (jchan < 1) cycle
               if (data1b8(2,ibufr) > bmiss_chk) cycle
               bt_save(jchan,iob) = data1b8(2,ibufr)
-              ! set bt(jchan,iob)=zero if channel quality flag is not 0
-              if (int(data1b8(3,ibufr)) /= 0)   bt_save(jchan,iob) = zero
+              ! JJ. 12/03/2026. Skip checking channel quality at the moment. 
+              ! Set bt(jchan,iob)=zero if channel quality flag is not 0
+              !if (int(data1b8(3,ibufr)) /= 0)   bt_save(jchan,iob) = zero
            end do
 
-           iob=iob+1
+           nnob = nnob + kob
 
         end do read_loop
      end do read_subset
